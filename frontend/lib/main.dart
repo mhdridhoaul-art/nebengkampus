@@ -4,7 +4,10 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
+import 'package:file_selector/file_selector.dart' as picker;
 part 'account.dart';
+part 'trips.dart';
+part 'verification.dart';
 
 const ink = Color(0xff102f3e);
 const teal = Color(0xff006b60);
@@ -110,26 +113,133 @@ class _RidesState extends State<RidesPage> {
     'Accept': 'application/json',
     'Authorization': 'Bearer ${widget.session["token"]}',
   };
+  bool get admin =>
+      const [true, 1, '1'].contains(widget.session['user']?['is_admin']);
+  Future<void> changeRole() async {
+    if (busy) {
+      return;
+    }
+    setState(() => busy = true);
+    try {
+      final r = await http
+          .post(
+            api('active-role'),
+            headers: authHeaders,
+            body: {'role': driver ? 'passenger' : 'driver'},
+          )
+          .timeout(const Duration(seconds: 12));
+      if (!mounted) {
+        return;
+      }
+      if (r.statusCode == 401) {
+        widget.onExit();
+        return;
+      }
+      final data = jsonDecode(utf8.decode(r.bodyBytes));
+      setState(() {
+        if (r.statusCode == 200) {
+          driver = data['role'] == 'driver';
+          referenceName = null;
+          stops.clear();
+          message = driver ? 'Mode pengemudi aktif.' : 'Mode penumpang aktif.';
+        } else {
+          message = r.statusCode == 403
+              ? 'Buka Verifikasi untuk mendapatkan persetujuan KTM dan SIM C.'
+              : data['message'] ?? 'Gagal mengganti peran.';
+        }
+      });
+      await refresh();
+    } catch (_) {
+      if (mounted) {
+        setState(() => message = 'Periksa koneksi lalu segarkan beranda.');
+      }
+    } finally {
+      if (mounted) {
+        setState(() => busy = false);
+      }
+    }
+  }
+
+  Future<void> openActivity() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => TripsPage(
+          headers: authHeaders,
+          role: driver ? 'driver' : 'passenger',
+          date: format,
+          money: rupiah,
+        ),
+      ),
+    );
+    if (mounted) {
+      await refresh();
+    }
+  }
+
   Future<void> profile() async {
     final user = widget.session['user'];
-    final exit = await showDialog<bool>(
+    final exit = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('Profil saya'),
-        content: Text("${user['name']}\nNIM ${user['nim']}\n${user['email']}"),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                user['name'] ?? 'Mahasiswa',
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              if (!admin) Text("NIM ${user['nim'] ?? '—'}"),
+              Text(user['email'] ?? ''),
+              if (!admin) ...[
+                const Divider(height: 28),
+                Text(
+                  driver
+                      ? 'Peran aktif · Pengemudi'
+                      : 'Peran aktif · Penumpang',
+                  style: const TextStyle(
+                    color: teal,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Selesaikan perjalanan dan pesanan aktif sebelum berganti peran.',
+                ),
+                if (!driver)
+                  const Text('Pengemudi perlu persetujuan KTM dan SIM C.'),
+                const SizedBox(height: 12),
+                OutlinedButton.icon(
+                  onPressed: () => Navigator.pop(ctx, 'switch'),
+                  icon: const Icon(Icons.swap_horiz),
+                  label: Text(driver ? 'Jadi penumpang' : 'Jadi pengemudi'),
+                ),
+              ],
+            ],
+          ),
+        ),
         actions: [
           TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
+            onPressed: () => Navigator.pop(ctx),
             child: const Text('Tutup'),
           ),
           FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
+            onPressed: () => Navigator.pop(ctx, 'logout'),
             child: const Text('Keluar'),
           ),
         ],
       ),
     );
-    if (!mounted || exit != true) return;
+    if (!mounted || exit == null) {
+      return;
+    }
+    if (exit == 'switch') {
+      await changeRole();
+      return;
+    }
+
     setState(() => busy = true);
     try {
       final response = await http
@@ -165,21 +275,36 @@ class _RidesState extends State<RidesPage> {
   final origin = TextEditingController(text: 'Royal Plaza');
   final destination = TextEditingController(text: 'UNESA Ketintang');
   final pickup = TextEditingController(text: 'Royal Plaza');
-  final seats = TextEditingController(text: '2');
-  final fee = TextEditingController(text: '5000');
+  final fee = TextEditingController();
+  final efficiency = TextEditingController(text: '40');
+  final price = TextEditingController(text: '10000');
+  final road = TextEditingController();
+  bool customFee = false;
   DateTime depart = DateTime.now().add(const Duration(days: 1));
 
   Uri api(String path) => accountApi(path);
   @override
   void initState() {
     super.initState();
+    driver = widget.session['user']?['active_role'] == 'driver';
+    if (admin) {
+      return;
+    }
     refresh();
     loadPickupPoints();
   }
 
   @override
   void dispose() {
-    for (final controller in [origin, destination, pickup, seats, fee]) {
+    for (final controller in [
+      origin,
+      destination,
+      pickup,
+      fee,
+      efficiency,
+      price,
+      road,
+    ]) {
       controller.dispose();
     }
     super.dispose();
@@ -188,6 +313,21 @@ class _RidesState extends State<RidesPage> {
   Future<void> refresh() async {
     final requestId = ++loadId;
     try {
+      final me = await http
+          .get(api('me'), headers: authHeaders)
+          .timeout(const Duration(seconds: 12));
+      if (!mounted || requestId != loadId) {
+        return;
+      }
+      if (me.statusCode == 401) {
+        widget.onExit();
+        return;
+      }
+      if (me.statusCode != 200) {
+        throw Exception();
+      }
+      final current = jsonDecode(me.body)['user']['active_role'];
+      setState(() => driver = current == 'driver');
       final response = await http.get(api('rides'), headers: authHeaders);
       if (response.statusCode == 401) {
         if (mounted) widget.onExit();
@@ -267,6 +407,8 @@ class _RidesState extends State<RidesPage> {
       setState(() {
         message = response.statusCode < 300
             ? success
+            : response.statusCode == 403
+            ? 'Buka ikon perisai untuk verifikasi KTM (penumpang) atau KTM dan SIM C (pengemudi).'
             : 'Permintaan gagal. Periksa isian atau ketersediaan kursi.';
       });
       await refresh();
@@ -323,12 +465,12 @@ class _RidesState extends State<RidesPage> {
     return '${wib.day} ${months[wib.month - 1]} ${wib.year} · $hour.$minute WIB';
   }
 
-  String fare(int amount) {
+  String rupiah(int amount) {
     final formatted = amount.toString().replaceAllMapped(
       RegExp(r'(\d)(?=(\d{3})+$)'),
       (match) => '${match[1]}.',
     );
-    return 'Rp$formatted / orang';
+    return 'Rp$formatted';
   }
 
   Widget field(
@@ -339,7 +481,11 @@ class _RidesState extends State<RidesPage> {
     padding: const EdgeInsets.symmetric(vertical: 6),
     child: TextField(
       controller: controller,
-      keyboardType: number ? TextInputType.number : TextInputType.text,
+      onChanged: (_) => setState(() {}),
+      enabled: !busy,
+      keyboardType: number
+          ? const TextInputType.numberWithOptions(decimal: true)
+          : TextInputType.text,
       decoration: InputDecoration(
         labelText: label,
         border: const OutlineInputBorder(),
@@ -347,35 +493,141 @@ class _RidesState extends State<RidesPage> {
     ),
   );
 
-  Widget offer() => Column(
-    children: [
-      field('Berangkat dari', origin),
-      field('Tujuan', destination),
-      field('Titik jemput (pisahkan dengan koma)', pickup),
-      field('Kursi (1–6)', seats, number: true),
-      field('Iuran BBM per orang (Rp)', fee, number: true),
-      TextButton(
-        onPressed: pickTime,
-        child: Text('Keberangkatan · ${format(depart)}'),
-      ),
-      FilledButton(
-        onPressed: busy
-            ? null
-            : () => submit('rides', {
-                'origin': origin.text.trim(),
-                'destination': destination.text.trim(),
-                'stops': pickup.text
-                    .split(',')
-                    .map((stop) => stop.trim())
-                    .toList(),
-                'depart': depart.toUtc().toIso8601String(),
-                'seats': int.tryParse(seats.text),
-                'fee': int.tryParse(fee.text),
-              }, 'Perjalananmu diterbitkan.'),
-        child: const Text('Terbitkan perjalanan'),
-      ),
-    ],
-  );
+  Widget offer() {
+    final points = {
+      for (final e in pickupPoints.entries) placeKey(e.key): e.value,
+    };
+    final start = points[placeKey(origin.text)];
+    final end = points[placeKey(destination.text)];
+    double? positive(String input) {
+      final value = double.tryParse(input.trim().replaceAll(',', '.'));
+      return value != null && value.isFinite && value > 0 ? value : null;
+    }
+
+    final manual = road.text.trim().isNotEmpty;
+    final km = manual
+        ? positive(road.text)
+        : start != null && end != null
+        ? haversineKm(start, end)
+        : null;
+    final rate = positive(efficiency.text);
+    final fuel = int.tryParse(price.text.trim());
+    final total =
+        km != null && km > 0 && rate != null && fuel != null && fuel > 0
+        ? km / rate * fuel
+        : null;
+    final share = total != null && total.isFinite ? total / 2 : null;
+    final suggestion = share != null && share <= 100000.49
+        ? share.round()
+        : null;
+    final amount = customFee ? int.tryParse(fee.text.trim()) : suggestion;
+    final validAmount = amount != null && amount >= 0 && amount <= 100000;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(Icons.two_wheeler, color: teal),
+          title: Text('Motor · 1 kursi penumpang'),
+          subtitle: Text('Biaya BBM dibagi dua dengan pengemudi.'),
+        ),
+        field('Berangkat dari', origin),
+        field('Tujuan', destination),
+        field('Titik jemput (pisahkan dengan koma)', pickup),
+        const SizedBox(height: 12),
+        Text(
+          'Estimasi iuran BBM',
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        const Text(
+          'Sesuaikan angka contoh dengan kendaraan dan harga BBM yang kamu pakai.',
+        ),
+        field('Konsumsi BBM (km/liter)', efficiency, number: true),
+        field('Harga per liter (Rp)', price, number: true),
+        field('Jarak jalan (km, opsional)', road, number: true),
+        Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: mint,
+            borderRadius: BorderRadius.circular(14),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (km == null || km <= 0)
+                Text(
+                  manual ? 'Masukkan jarak jalan lebih dari 0 km.' : 'Jarak belum tersedia. Isi jarak jalan atau tentukan iuran sendiri.',
+                )
+              else ...[
+                Text(
+                  "${manual ? 'Jarak jalan' : 'Jarak garis lurus'} · ${distanceText(km)}",
+                ),
+                if (!manual) const Text('Rute jalan bisa lebih panjang.'),
+                if (rate == null || fuel == null || fuel <= 0)
+                  const Text(
+                    'Isi konsumsi positif dan harga dalam rupiah bulat positif.',
+                  )
+                else if (suggestion != null && total != null) ...[
+                  Text('Biaya BBM · ${rupiah(total.round())}'),
+                  const Text('Bagian penumpang · ½ biaya BBM'),
+                  const SizedBox(height: 6),
+                  Text(
+                    '${rupiah(suggestion)} / orang',
+                    style: const TextStyle(
+                      color: teal,
+                      fontSize: 20,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ] else
+                  const Text(
+                    'Periksa angka yang diisi. Batas iuran Rp100.000 per orang.',
+                  ),
+              ],
+            ],
+          ),
+        ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Tentukan iuran sendiri'),
+          value: customFee,
+          onChanged: busy
+              ? null
+              : (v) => setState(() {
+                  customFee = v;
+                  if (v) {
+                    fee.text = suggestion?.toString() ?? '';
+                  }
+                }),
+        ),
+        if (customFee)
+          field('Iuran per orang (Rp0–100.000)', fee, number: true),
+        if (customFee && !validAmount)
+          const Text('Gunakan angka bulat dari 0 sampai 100000.'),
+        TextButton(
+          onPressed: pickTime,
+          child: Text('Keberangkatan · ${format(depart)}'),
+        ),
+        FilledButton(
+          onPressed: busy || !validAmount
+              ? null
+              : () => submit('rides', {
+                  'origin': origin.text.trim(),
+                  'destination': destination.text.trim(),
+                  'stops': pickup.text
+                      .split(',')
+                      .map((stop) => stop.trim())
+                      .toList(),
+                  'depart': depart.toUtc().toIso8601String(),
+                  'seats': 1,
+                  'fee': amount,
+                  'vehicle': 'Motor',
+                }, 'Perjalananmu diterbitkan.'),
+          child: const Text('Terbitkan perjalanan'),
+        ),
+      ],
+    );
+  }
 
   Widget distanceRow(IconData icon, String label, double? km) {
     return Row(
@@ -498,7 +750,7 @@ class _RidesState extends State<RidesPage> {
             ),
             const SizedBox(height: 6),
             Text(
-              fare(data['fee']),
+              "${rupiah(data['fee'])} / orang",
               style: const TextStyle(fontWeight: FontWeight.w600, color: teal),
             ),
             if (!driver && referenceName != null) ...[
@@ -537,7 +789,15 @@ class _RidesState extends State<RidesPage> {
                 ),
               ),
             ],
-            const SizedBox(height: 14),
+            const SizedBox(height: 8),
+            if (data['vehicle'] != null)
+              Text(
+                data['vehicle'] as String,
+                style: const TextStyle(
+                  color: teal,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
             Text("Pengemudi: ${data['driver_name'] ?? 'Demo'}"),
             if (driver) Text('Pilihan jemput: ${choices.join(', ')}'),
             if (booked != null) ...[
@@ -561,6 +821,7 @@ class _RidesState extends State<RidesPage> {
                   ),
                 ),
             ] else if (!driver && !full) ...[
+              const SizedBox(height: 20),
               selector(
                 label: 'Titik jemput untuk pesanan',
                 value: stop,
@@ -595,6 +856,23 @@ class _RidesState extends State<RidesPage> {
 
   @override
   Widget build(BuildContext context) {
+    if (admin) {
+      return VerificationPage(
+        headers: authHeaders,
+        onProfile: profile,
+        notice: message,
+        onMonitor: () => Navigator.of(context).push(
+          MaterialPageRoute<void>(
+            builder: (_) => TripsPage(
+              headers: authHeaders,
+              date: format,
+              money: rupiah,
+              role: 'admin',
+            ),
+          ),
+        ),
+      );
+    }
     final reference = driver ? null : pickupPoints[referenceName];
     final distances = <String, double>{
       if (reference != null)
@@ -612,20 +890,21 @@ class _RidesState extends State<RidesPage> {
       appBar: AppBar(
         backgroundColor: ink,
         foregroundColor: Colors.white,
-        title: const Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(Icons.directions_car_filled_rounded, color: Color(0xff87efc9)),
-            SizedBox(width: 10),
-            Text('NebengKampus', style: TextStyle(fontWeight: FontWeight.w700)),
-          ],
+        title: const FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.two_wheeler, color: Color(0xff87efc9)),
+              SizedBox(width: 10),
+              Text(
+                'NebengKampus',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ],
+          ),
         ),
         actions: [
-          IconButton(
-            tooltip: 'Profil saya',
-            onPressed: busy ? null : profile,
-            icon: const Icon(Icons.account_circle_outlined),
-          ),
           IconButton(
             tooltip: 'Segarkan perjalanan',
             icon: const Icon(Icons.refresh),
@@ -637,28 +916,105 @@ class _RidesState extends State<RidesPage> {
           ),
         ],
       ),
+      bottomNavigationBar: NavigationBar(
+        height: 72,
+        indicatorColor: mint,
+        backgroundColor: Colors.white,
+        onDestinationSelected: (index) async {
+          if (busy) {
+            return;
+          }
+          if (index == 0) {
+            await refresh();
+          }
+          if (index == 1) {
+            await openActivity();
+          }
+          if (index == 2 && context.mounted) {
+            await Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                builder: (_) => VerificationPage(headers: authHeaders),
+              ),
+            );
+          }
+          if (index == 3) {
+            await profile();
+          }
+        },
+        destinations: const [
+          NavigationDestination(
+            icon: Icon(Icons.home_outlined),
+            selectedIcon: Icon(Icons.home_rounded, color: teal),
+            label: 'Beranda',
+          ),
+          NavigationDestination(icon: Icon(Icons.history), label: 'Aktivitas'),
+          NavigationDestination(
+            icon: Icon(Icons.verified_user_outlined),
+            label: 'Verifikasi',
+          ),
+          NavigationDestination(
+            icon: Icon(Icons.person_outline),
+            label: 'Profil',
+          ),
+        ],
+      ),
       body: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 710),
           child: ListView(
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 22),
             children: [
-              SegmentedButton<bool>(
-                showSelectedIcon: false,
-                segments: const [
-                  ButtonSegment(value: false, label: Text('Penumpang')),
-                  ButtonSegment(value: true, label: Text('Pengemudi')),
-                ],
-                selected: {driver},
-                onSelectionChanged: busy
-                    ? null
-                    : (selected) {
-                        setState(() {
-                          driver = selected.first;
-                          message = '';
-                        });
-                        refresh();
-                      },
+              Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  gradient: const LinearGradient(colors: [ink, teal]),
+                  borderRadius: BorderRadius.circular(22),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'UNESA  /  KETINTANG',
+                            style: TextStyle(
+                              letterSpacing: 1.5,
+                              color: Color(0xff9fe9d6),
+                              fontSize: 11,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Text(
+                            "Halo, ${widget.session['user']['name'] ?? 'Mahasiswa'}",
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontWeight: FontWeight.bold,
+                              fontSize: 22,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            driver ? 'Pengemudi' : 'Penumpang',
+                            style: const TextStyle(color: Colors.white),
+                          ),
+                        ],
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Ubah peran',
+                      onPressed: busy ? null : profile,
+                      icon: Icon(
+                        driver
+                            ? Icons.two_wheeler
+                            : Icons.person_pin_circle_outlined,
+                        color: Colors.white,
+                        size: 36,
+                      ),
+                    ),
+                  ],
+                ),
               ),
               if (message.isNotEmpty)
                 Padding(

@@ -11,7 +11,7 @@ void main() {
     expect(find.text('NIM'), findsOneWidget);
     expect(find.text('Ulangi kata sandi'), findsOneWidget);
   });
-  testWidgets('Pengguna dapat beralih ke formulir pengemudi', (tester) async {
+  testWidgets('Perubahan peran tersedia dari profil', (tester) async {
     await tester.pumpWidget(
       MaterialApp(
         home: RidesPage(
@@ -24,8 +24,9 @@ void main() {
       ),
     );
     expect(find.text('Cari tebengan'), findsOneWidget);
-    await tester.tap(find.text('Pengemudi'));
+    await tester.tap(find.text('Profil'));
     await tester.pumpAndSettle();
-    expect(find.text('Tawarkan perjalanan'), findsOneWidget);
+    expect(find.text('Jadi pengemudi'), findsOneWidget);
+    expect(find.text('Tawarkan perjalanan'), findsNothing);
   });
 }

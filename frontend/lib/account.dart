@@ -162,11 +162,7 @@ class _AuthFormState extends State<_AuthForm> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                const Icon(
-                  Icons.directions_car_filled_rounded,
-                  size: 46,
-                  color: teal,
-                ),
+                const Icon(Icons.two_wheeler, size: 58, color: teal),
                 const Text(
                   'NebengKampus',
                   textAlign: TextAlign.center,
@@ -177,7 +173,7 @@ class _AuthFormState extends State<_AuthForm> {
                   ),
                 ),
                 const Text(
-                  'UNESA Ketintang · Surabaya',
+                  'Berbagi perjalanan ke UNESA Ketintang',
                   textAlign: TextAlign.center,
                 ),
                 const SizedBox(height: 28),

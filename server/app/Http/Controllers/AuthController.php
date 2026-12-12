@@ -52,7 +52,7 @@ class AuthController extends Controller
         $token = $user->createToken('NebengKampus', ['*'], now()->addDays(7));
 
         return response()->json([
-            'user' => $user->only(['id', 'name', 'nim', 'email']),
+            'user' => $user->only(['id', 'name', 'nim', 'email', 'is_admin', 'active_role']),
             'token' => $token->plainTextToken,
             'token_type' => 'Bearer',
         ], $status);
@@ -61,7 +61,7 @@ class AuthController extends Controller
     public function me(Request $request): JsonResponse
     {
         return response()->json([
-            'user' => $request->user()->only(['id', 'name', 'nim', 'email']),
+            'user' => $request->user()->only(['id', 'name', 'nim', 'email', 'is_admin', 'active_role']),
         ]);
     }
 
