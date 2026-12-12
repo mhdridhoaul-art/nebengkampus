@@ -4,6 +4,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 
+part 'account.dart';
+
 const ink = Color(0xff102f3e);
 const teal = Color(0xff006b60);
 const mint = Color(0xffe7f6f0);
@@ -36,7 +38,7 @@ void main() => runApp(
         ),
       ),
     ),
-    home: const RidesPage(),
+    home: const AccountGate(),
   ),
 );
 
@@ -95,14 +97,59 @@ class RideOption {
 }
 
 class RidesPage extends StatefulWidget {
-  const RidesPage({super.key});
+  final Map<String, dynamic> session;
+  final VoidCallback onExit;
+  const RidesPage({super.key, required this.session, required this.onExit});
 
   @override
   State<RidesPage> createState() => _RidesState();
 }
 
 class _RidesState extends State<RidesPage> {
-  static const base = String.fromEnvironment('API_BASE');
+  Map<String, String> get authHeaders => {
+    'Accept': 'application/json',
+    'Authorization': 'Bearer ${widget.session["token"]}',
+  };
+  Future<void> profile() async {
+    final user = widget.session['user'];
+    final exit = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Profil saya'),
+        content: Text("${user['name']}\nNIM ${user['nim']}\n${user['email']}"),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Tutup'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Keluar'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || exit != true) return;
+    setState(() => busy = true);
+    try {
+      final response = await http
+          .post(api('logout'), headers: authHeaders)
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode == 401 || response.statusCode ~/ 100 == 2) {
+        if (mounted) widget.onExit();
+        return;
+      }
+      throw Exception();
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => message = 'Gagal keluar. Periksa koneksi dan coba lagi.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
 
   bool driver = false;
   bool busy = false;
@@ -122,9 +169,7 @@ class _RidesState extends State<RidesPage> {
   final fee = TextEditingController(text: '5000');
   DateTime depart = DateTime.now().add(const Duration(days: 1));
 
-  Uri api(String path) =>
-      base.isEmpty ? Uri.base.resolve('/api/$path') : Uri.parse('$base/$path');
-
+  Uri api(String path) => accountApi(path);
   @override
   void initState() {
     super.initState();
@@ -143,10 +188,11 @@ class _RidesState extends State<RidesPage> {
   Future<void> refresh() async {
     final requestId = ++loadId;
     try {
-      final response = await http.get(
-        api('rides'),
-        headers: {'Accept': 'application/json'},
-      );
+      final response = await http.get(api('rides'), headers: authHeaders);
+      if (response.statusCode == 401) {
+        if (mounted) widget.onExit();
+        return;
+      }
       if (response.statusCode != 200) throw Exception();
 
       final data = jsonDecode(response.body) as List;
@@ -204,10 +250,7 @@ class _RidesState extends State<RidesPage> {
     if (busy) return;
     setState(() => busy = true);
     try {
-      final headers = {
-        'Accept': 'application/json',
-        'Content-Type': 'application/json',
-      };
+      final headers = {...authHeaders, 'Content-Type': 'application/json'};
       final response = cancel
           ? await http.delete(api(path), headers: headers)
           : await http.post(
@@ -217,6 +260,10 @@ class _RidesState extends State<RidesPage> {
             );
 
       if (!mounted) return;
+      if (response.statusCode == 401) {
+        widget.onExit();
+        return;
+      }
       setState(() {
         message = response.statusCode < 300
             ? success
@@ -324,7 +371,7 @@ class _RidesState extends State<RidesPage> {
                 'depart': depart.toUtc().toIso8601String(),
                 'seats': int.tryParse(seats.text),
                 'fee': int.tryParse(fee.text),
-              }, 'Perjalanan Raka diterbitkan.'),
+              }, 'Perjalananmu diterbitkan.'),
         child: const Text('Terbitkan perjalanan'),
       ),
     ],
@@ -491,10 +538,11 @@ class _RidesState extends State<RidesPage> {
               ),
             ],
             const SizedBox(height: 14),
+            Text("Pengemudi: ${data['driver_name'] ?? 'Demo'}"),
             if (driver) Text('Pilihan jemput: ${choices.join(', ')}'),
             if (booked != null) ...[
               Text(
-                'Naya · Dijemput di $booked',
+                'Dijemput di $booked',
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
               if (!driver)
@@ -534,7 +582,7 @@ class _RidesState extends State<RidesPage> {
                     ? null
                     : () => submit('rides/$id/book', {
                         'stop': stop,
-                      }, 'Kursi Naya dipesan.'),
+                      }, 'Kursi dipesan.'),
                 icon: const Icon(Icons.event_seat_outlined, size: 20),
                 label: const Text('Pesan 1 kursi'),
               ),
@@ -555,7 +603,8 @@ class _RidesState extends State<RidesPage> {
     };
     final options = [
       for (final item in rides)
-        RideOption(item as Map<String, dynamic>, distances),
+        if (item["is_driver"] == driver)
+          RideOption(item as Map<String, dynamic>, distances),
     ];
     if (reference != null) options.sort(RideOption.compare);
 
@@ -572,6 +621,11 @@ class _RidesState extends State<RidesPage> {
           ],
         ),
         actions: [
+          IconButton(
+            tooltip: 'Profil saya',
+            onPressed: busy ? null : profile,
+            icon: const Icon(Icons.account_circle_outlined),
+          ),
           IconButton(
             tooltip: 'Segarkan perjalanan',
             icon: const Icon(Icons.refresh),
@@ -592,8 +646,8 @@ class _RidesState extends State<RidesPage> {
               SegmentedButton<bool>(
                 showSelectedIcon: false,
                 segments: const [
-                  ButtonSegment(value: false, label: Text('Naya · Penumpang')),
-                  ButtonSegment(value: true, label: Text('Raka · Pengemudi')),
+                  ButtonSegment(value: false, label: Text('Penumpang')),
+                  ButtonSegment(value: true, label: Text('Pengemudi')),
                 ],
                 selected: {driver},
                 onSelectionChanged: busy
@@ -624,7 +678,7 @@ class _RidesState extends State<RidesPage> {
                 offer(),
                 const SizedBox(height: 24),
                 const Text(
-                  'Daftar perjalanan',
+                  'Perjalanan saya',
                   style: TextStyle(fontSize: 20, fontWeight: FontWeight.bold),
                 ),
               ] else ...[
@@ -659,8 +713,10 @@ class _RidesState extends State<RidesPage> {
               if (loading)
                 const LinearProgressIndicator()
               else if (options.isEmpty && message.isEmpty)
-                const Text(
-                  'Belum ada perjalanan. Pilih peran pengemudi untuk membuatnya.',
+                Text(
+                  driver
+                      ? 'Kamu belum menawarkan perjalanan.'
+                      : 'Belum ada tebengan dari pengemudi lain.',
                 ),
               for (final option in options) rideCard(option, distances),
             ],
