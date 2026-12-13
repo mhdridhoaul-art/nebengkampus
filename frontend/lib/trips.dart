@@ -1,8 +1,64 @@
 part of 'main.dart';
 
+Future<List<dynamic>> _readTrips(
+  Map<String, String> headers,
+  String role,
+) async {
+  final uri = accountApi('trips').replace(
+    queryParameters: {
+      'role': role,
+      't': DateTime.now().millisecondsSinceEpoch.toString(),
+    },
+  );
+  final response = await http
+      .get(uri, headers: headers)
+      .timeout(const Duration(seconds: 12));
+  if (response.statusCode != 200) {
+    throw Exception();
+  }
+  return jsonDecode(utf8.decode(response.bodyBytes)) as List;
+}
+
+class _PassengerUpdates {
+  final watched = <int>{};
+  final closed = <int>{};
+  String? accept(List<dynamic> items) {
+    final activeIds = <int>{
+      for (final r in items)
+        if (r['active'] == true && r['own'] == false) r['id'] as int,
+    };
+    final notices = <String>[];
+    for (final r in items) {
+      final id = r['id'] as int;
+      if (!watched.contains(id) ||
+          activeIds.contains(id) ||
+          r['active'] == true ||
+          r['own'] == true) {
+        continue;
+      }
+      final status = r['status'];
+      if (status != 'Selesai' && status != 'Dibatalkan pengemudi') {
+        continue;
+      }
+      closed.add(id);
+      notices.add(
+        status == 'Selesai'
+            ? "Pengemudi menyelesaikan perjalanan #$id · ${r['route']}."
+            : "Pengemudi membatalkan perjalanan #$id · ${r['route']}.",
+      );
+    }
+    watched
+      ..clear()
+      ..addAll(activeIds);
+    return notices.isEmpty ? null : notices.join('\n');
+  }
+}
+
 class TripsPage extends StatefulWidget {
   final Map<String, String> headers;
   final String role;
+  final String? Function(List<dynamic>)? onUpdate;
+  final bool history;
   final String Function(DateTime) date;
   final String Function(int) money;
   const TripsPage({
@@ -11,13 +67,15 @@ class TripsPage extends StatefulWidget {
     required this.date,
     required this.money,
     required this.role,
+    this.onUpdate,
+    this.history = false,
   });
   @override
   State<TripsPage> createState() => _TripsPageState();
 }
 
 class _TripsPageState extends State<TripsPage> {
-  late String role = widget.role;
+  String get role => widget.role;
   bool get admin => role == "admin";
   bool active = true, working = false;
   List<dynamic> rows = [];
@@ -25,17 +83,41 @@ class _TripsPageState extends State<TripsPage> {
   @override
   void initState() {
     super.initState();
+    active = !widget.history;
     load();
+    timer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (mounted &&
+          !working &&
+          !polling &&
+          ModalRoute.of(context)?.isCurrent == true) {
+        load(null, null, true);
+      }
+    });
   }
 
-  Future<void> load([Map? row, String? action]) async {
+  Timer? timer;
+  bool polling = false;
+  int revision = 0;
+  String? notice;
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> load([Map? row, String? action, bool silent = false]) async {
     if (working) {
       return;
     }
-    setState(() {
-      working = true;
-      error = '';
-    });
+    final version = ++revision;
+    if (silent) {
+      polling = true;
+    } else {
+      setState(() {
+        working = true;
+        error = '';
+      });
+    }
     try {
       if (row != null && !admin) {
         final id = row['id'];
@@ -54,17 +136,30 @@ class _TripsPageState extends State<TripsPage> {
           error = 'Perubahan gagal. Periksa jadwal dan status terbaru.';
         }
       }
-      final response = await http
-          .get(accountApi('trips?role=$role'), headers: widget.headers)
-          .timeout(const Duration(seconds: 15));
-      if (response.statusCode != 200) {
-        throw Exception();
+      final data = await _readTrips(widget.headers, role);
+      if (!mounted || version != revision) {
+        return;
       }
-      rows = jsonDecode(utf8.decode(response.bodyBytes)) as List;
+      if (silent && error.startsWith('Status belum')) {
+        error = '';
+      }
+      if (role == 'passenger') {
+        final change = widget.onUpdate?.call(data);
+        if (change != null) {
+          notice = change;
+        }
+      }
+      rows = data;
     } catch (_) {
-      error = 'Gagal memuat status terbaru. Segarkan atau masuk kembali.';
+      if (version == revision) {
+        rows = [];
+        error = 'Status belum diperbarui. Periksa koneksi atau buka kembali Aktivitas.';
+      }
     } finally {
-      if (mounted) {
+      if (silent) {
+        polling = false;
+      }
+      if (mounted && version == revision) {
         setState(() => working = false);
       }
     }
@@ -95,6 +190,70 @@ class _TripsPageState extends State<TripsPage> {
     }
   }
 
+  Future<void> hideHistory(List<dynamic> items, {bool all = false}) async {
+    if (working || admin || active || items.isEmpty) {
+      return;
+    }
+    final entries = items.map((e) => e['entry']).toList();
+    final label = role == 'driver' ? 'pengemudi' : 'penumpang';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(all ? 'Bersihkan riwayat $label?' : 'Hapus dari riwayat?'),
+        content: Text(
+          "${all ? '${entries.length} catatan' : items.first['route']}\n\nHanya hilang dari riwayatmu sebagai $label. Catatan pihak lain dan admin tetap tersedia. Tindakan ini tidak dapat dibatalkan.",
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Kembali'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xffad303e),
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(all ? 'Hapus semua' : 'Hapus'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted || ok != true || working) {
+      return;
+    }
+    revision++;
+    setState(() {
+      working = true;
+      error = '';
+    });
+    try {
+      final response = await http
+          .post(
+            accountApi('trips/hide?role=$role'),
+            headers: {...widget.headers, 'Content-Type': 'application/json'},
+            body: jsonEncode({'entries': entries}),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (!mounted) {
+        return;
+      }
+      if (response.statusCode == 204) {
+        rows.removeWhere((row) => entries.contains(row['entry']));
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Riwayat dihapus dari akunmu.')),
+        );
+      } else {
+        error = 'Tidak dapat menghapus. Segarkan daftar dan coba lagi.';
+      }
+    } catch (_) {
+      error = 'Koneksi terputus. Segarkan untuk melihat hasilnya.';
+    } finally {
+      if (mounted) {
+        setState(() => working = false);
+      }
+    }
+  }
+
   Widget card(Map row) {
     final own = row['own'] == true;
     final future = row['future'] == true;
@@ -107,30 +266,63 @@ class _TripsPageState extends State<TripsPage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              "${admin
-                  ? 'Pemantauan'
-                  : own
-                  ? 'Pengemudi'
-                  : 'Penumpang'} · ${row['status']}",
-              style: const TextStyle(color: teal, fontWeight: FontWeight.bold),
-            ),
-            const SizedBox(height: 8),
+            _badge(row['status']),
+            const SizedBox(height: 10),
             Text(row['route'], style: Theme.of(context).textTheme.titleMedium),
+            const SizedBox(height: 6),
             Text(widget.date(DateTime.parse(row['depart']))),
-            Text("Iuran · ${widget.money(row['fee'])}"),
-            const Divider(height: 24),
             if (admin || !own) Text("Pengemudi · ${row['driver']}"),
-            if (own || admin)
-              const Text(
-                'Penumpang dan titik jemput',
-                style: TextStyle(fontWeight: FontWeight.bold),
-              ),
-            Text(row['detail'] == '' ? 'Belum ada pesanan' : row['detail']),
-            if (row['cancelled_at'] != null)
-              Text(
-                "Dibatalkan · ${widget.date(DateTime.parse(row['cancelled_at']))}",
-              ),
+            if (active && row['detail'] != '') Text(row['detail']),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              shape: const Border(),
+              title: const Text('Detail perjalanan'),
+              expandedAlignment: Alignment.centerLeft,
+              children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SelectableText("ID perjalanan #${row['id']}"),
+                      Text("Iuran · ${widget.money(row['fee'])}"),
+                      if (!active && row['detail'] != '') Text(row['detail']),
+                      if ((own || admin) && row['detail'] == '')
+                        const Text('Belum ada pesanan'),
+                      const SizedBox(height: 8),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            if (!active) ...[
+              const Divider(height: 22),
+              if (row['event'] != null)
+                Text(
+                  "${row['status'] == 'Selesai' ? 'Selesai' : 'Dibatalkan'} · ${widget.date(DateTime.parse(row['event']))}",
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    color: teal,
+                  ),
+                )
+              else
+                const Text(
+                  'Waktu penutupan belum tercatat',
+                  style: TextStyle(fontSize: 12),
+                ),
+              if (!admin)
+                Align(
+                  alignment: Alignment.centerRight,
+                  child: TextButton.icon(
+                    onPressed: working ? null : () => hideHistory([row]),
+                    icon: const Icon(Icons.delete_outline, size: 18),
+                    label: const Text('Hapus dari riwayat'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: const Color(0xffad303e),
+                    ),
+                  ),
+                ),
+            ],
             if (active && !admin)
               Wrap(
                 spacing: 8,
@@ -192,42 +384,28 @@ class _TripsPageState extends State<TripsPage> {
       ),
       body: Center(
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 700),
+          constraints: const BoxConstraints(maxWidth: 600),
           child: ListView(
+            key: ValueKey(active),
             padding: const EdgeInsets.all(16),
             children: [
-              if (!admin) ...[
-                DropdownButton<String>(
-                  isExpanded: true,
-                  value: role,
-                  items: const [
-                    DropdownMenuItem(
-                      value: 'passenger',
-                      child: Text('Aktivitas sebagai penumpang'),
+              if (notice != null)
+                Card(
+                  color: mint,
+                  child: ListTile(
+                    title: Text(notice!),
+                    subtitle: const Text('Lihat riwayat'),
+                    onTap: () => setState(() {
+                      active = false;
+                      notice = null;
+                    }),
+                    trailing: IconButton(
+                      tooltip: 'Tutup',
+                      icon: const Icon(Icons.close),
+                      onPressed: () => setState(() => notice = null),
                     ),
-                    DropdownMenuItem(
-                      value: 'driver',
-                      child: Text('Aktivitas sebagai pengemudi'),
-                    ),
-                  ],
-                  onChanged: working
-                      ? null
-                      : (v) {
-                          if (v != null && v != role) {
-                            setState(() {
-                              role = v;
-                              rows = [];
-                            });
-                            load();
-                          }
-                        },
+                  ),
                 ),
-                const Text(
-                  'Pilihan ini hanya menyaring daftar. Ubah peran di Profil.',
-                  style: TextStyle(fontSize: 12),
-                ),
-                const SizedBox(height: 16),
-              ],
               SegmentedButton<bool>(
                 segments: const [
                   ButtonSegment(value: true, label: Text('Aktif')),
@@ -237,6 +415,22 @@ class _TripsPageState extends State<TripsPage> {
                 onSelectionChanged: (s) => setState(() => active = s.first),
               ),
               const SizedBox(height: 16),
+              if (!active && items.isNotEmpty)
+                Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text('${items.length} catatan · Terbaru dahulu'),
+                    if (!admin)
+                      TextButton.icon(
+                        onPressed: working
+                            ? null
+                            : () => hideHistory(items, all: true),
+                        icon: const Icon(Icons.delete_sweep_outlined),
+                        label: const Text('Bersihkan semua'),
+                      ),
+                  ],
+                ),
               if (working) const LinearProgressIndicator(),
               if (error.isNotEmpty) Text(error),
               if (!working && error.isEmpty && items.isEmpty)

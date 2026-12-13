@@ -9,6 +9,7 @@ use Illuminate\Support\Carbon;
 require __DIR__.'/verification.php';
 require __DIR__.'/trips.php';
 require __DIR__.'/active_role.php';
+require __DIR__.'/pickups.php';
 
 Route::post('/register', [AuthController::class, 'register'])->middleware('throttle:5,1');
 Route::post('/login', [AuthController::class, 'login'])->middleware('throttle:10,1');
@@ -64,8 +65,12 @@ Route::middleware('auth:sanctum')->group(function () {
             'depart' => 'required|date|after:now',
             'vehicle' => 'required|string|in:Motor',
             'seats' => 'required|integer|between:1,1',
+            'flexible'=>'required|boolean',
+            'fare_m'=>'required|integer|min:1|max:100000',
+            'by_road'=>'required|boolean',
             'fee' => 'required|integer|between:0,100000',
         ]);
+        checkRideFee($data);
         $data['driver_id'] = $req->user()->getKey();
         $data['depart'] = Carbon::parse($data['depart'])->utc()->toDateTimeString();
         $data['stops'] = json_encode($data['stops'], JSON_THROW_ON_ERROR);
@@ -97,6 +102,8 @@ Route::middleware('auth:sanctum')->group(function () {
             abort_if($bookings->count() >= $ride->seats, 409, 'Kursi penuh.');
             DB::table('bookings')->insert(['ride_id' => $id, 'passenger' => $passenger, 'stop' => $stop]);
 
+            DB::table('pickup_requests')->where('ride_id',$id)->where('user_id',$request->user()->id)->delete();
+            rejectRemaining($id);
             return response()->json(['message' => 'Kursi dipesan.'], 201);
         }, 3);
     })->whereNumber('id');
@@ -114,6 +121,7 @@ Route::middleware('auth:sanctum')->group(function () {
             DB::table('cancelled_bookings')->insert([
                 'ride_id'=>$id, 'passenger'=>$passenger, 'stop'=>$booking->stop, 'cancelled_at'=>now('UTC'),
             ]);
+            DB::table('pickup_requests')->where('ride_id',$id)->where('user_id',substr($passenger,5))->delete();
             DB::table('bookings')->where('id', $booking->id)->delete();
         }, 3);
 

@@ -111,7 +111,7 @@ class _AuthFormState extends State<_AuthForm> {
             : 'Gagal masuk. Periksa isian dan coba lagi.';
       }
     } catch (_) {
-      error = 'Tidak dapat memproses respons. Periksa koneksi ke Laravel.';
+      error = 'Gagal terhubung. Periksa koneksi lalu coba lagi.';
     } finally {
       if (mounted) setState(() => busy = false);
     }
@@ -119,6 +119,7 @@ class _AuthFormState extends State<_AuthForm> {
 
   Widget input(String key, String label, IconData icon) {
     final secret = key.startsWith('password');
+    final last = register ? key == 'password_confirmation' : key == 'password';
     return Padding(
       padding: const EdgeInsets.only(bottom: 14),
       child: TextField(
@@ -127,7 +128,12 @@ class _AuthFormState extends State<_AuthForm> {
         enabled: !busy,
         keyboardType: key == 'email'
             ? TextInputType.emailAddress
+            : key == 'nim'
+            ? TextInputType.number
             : TextInputType.text,
+        textInputAction: last ? TextInputAction.done : TextInputAction.next,
+        onSubmitted: last ? (_) => send() : null,
+        enableSuggestions: !secret,
         autocorrect: false,
         obscureText: secret && hidden,
         decoration: InputDecoration(
@@ -152,93 +158,117 @@ class _AuthFormState extends State<_AuthForm> {
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    body: SafeArea(
-      child: Center(
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.all(20),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 420),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                const Icon(Icons.two_wheeler, size: 58, color: teal),
-                const Text(
-                  'NebengKampus',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                    fontSize: 26,
-                    fontWeight: FontWeight.bold,
-                    color: ink,
-                  ),
-                ),
-                const Text(
-                  'Berbagi perjalanan ke UNESA Ketintang',
-                  textAlign: TextAlign.center,
-                ),
-                const SizedBox(height: 28),
-                Text(
-                  register ? 'Buat akun mahasiswa' : 'Masuk ke akunmu',
-                  style: Theme.of(context).textTheme.titleLarge,
-                ),
-                const SizedBox(height: 18),
-                if (register) ...[
-                  input('name', 'Nama lengkap', Icons.person_outline),
-                  input('nim', 'NIM', Icons.badge_outlined),
-                ],
-                input('email', 'Email', Icons.mail_outline),
-                input(
-                  'password',
-                  register ? 'Kata sandi (minimal 8 karakter)' : 'Kata sandi',
-                  Icons.lock_outline,
-                ),
-                if (register)
-                  input(
-                    'password_confirmation',
-                    'Ulangi kata sandi',
-                    Icons.lock_outline,
-                  ),
-                if (error.isNotEmpty)
-                  Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: Text(
-                      error,
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
-                      ),
+  Widget build(BuildContext context) {
+    final wide = MediaQuery.sizeOf(context).width >= 850;
+    final form = Container(
+      padding: EdgeInsets.all(wide ? 34 : 20),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(24),
+        border: Border.all(color: border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            register ? 'Buat akun mahasiswa' : 'Masuk ke akunmu',
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
+          const SizedBox(height: 18),
+          if (register) ...[
+            input('name', 'Nama lengkap', Icons.person_outline),
+            input('nim', 'NIM', Icons.badge_outlined),
+          ],
+          input('email', 'Email', Icons.mail_outline),
+          input(
+            'password',
+            register ? 'Kata sandi (minimal 8 karakter)' : 'Kata sandi',
+            Icons.lock_outline,
+          ),
+          if (register)
+            input(
+              'password_confirmation',
+              'Ulangi kata sandi',
+              Icons.lock_outline,
+            ),
+          if (error.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Text(
+                error,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+            ),
+          FilledButton(
+            onPressed: busy ? null : send,
+            child: Text(
+              busy
+                  ? 'Memproses…'
+                  : register
+                  ? 'Daftar'
+                  : 'Masuk',
+            ),
+          ),
+          TextButton(
+            onPressed: busy
+                ? null
+                : () => setState(() {
+                    register = !register;
+                    hidden = true;
+                    error = '';
+                    fields['password']!.clear();
+                    fields['password_confirmation']!.clear();
+                  }),
+            child: Text(
+              register ? 'Sudah punya akun? Masuk' : 'Belum punya akun? Daftar',
+            ),
+          ),
+        ],
+      ),
+    );
+    return Scaffold(
+      body: SafeArea(
+        child: Center(
+          child: SingleChildScrollView(
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            padding: const EdgeInsets.all(16),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: wide ? 980 : 450),
+              child: wide
+                  ? Row(
+                      children: [
+                        const Expanded(child: _Welcome(true)),
+                        const SizedBox(width: 24),
+                        Expanded(child: form),
+                      ],
+                    )
+                  : Column(
+                      children: [
+                        const Row(
+                          children: [
+                            Icon(Icons.two_wheeler, color: teal),
+                            SizedBox(width: 10),
+                            Flexible(
+                              child: Text(
+                                'NebengKampus',
+                                style: TextStyle(
+                                  color: ink,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 20,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 14),
+                        form,
+                      ],
                     ),
-                  ),
-                FilledButton(
-                  onPressed: busy ? null : send,
-                  child: Text(
-                    busy
-                        ? 'Memproses…'
-                        : register
-                        ? 'Daftar'
-                        : 'Masuk',
-                  ),
-                ),
-                TextButton(
-                  onPressed: busy
-                      ? null
-                      : () => setState(() {
-                          register = !register;
-                          hidden = true;
-                          error = '';
-                          fields['password']!.clear();
-                          fields['password_confirmation']!.clear();
-                        }),
-                  child: Text(
-                    register
-                        ? 'Sudah punya akun? Masuk'
-                        : 'Belum punya akun? Daftar',
-                  ),
-                ),
-              ],
             ),
           ),
         ),
       ),
-    ),
-  );
+    );
+  }
 }

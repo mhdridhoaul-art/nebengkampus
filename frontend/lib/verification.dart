@@ -194,6 +194,7 @@ class _VerificationPageState extends State<VerificationPage> {
               icon: const Icon(Icons.account_circle_outlined),
             ),
           IconButton(
+            tooltip: 'Segarkan',
             onPressed: working ? null : () => load(),
             icon: const Icon(Icons.refresh),
           ),
@@ -211,18 +212,6 @@ class _VerificationPageState extends State<VerificationPage> {
                 Text(error, style: const TextStyle(color: Colors.red)),
               if (data['queue'] != null) ...[
                 Text(
-                  'Dashboard admin',
-                  style: Theme.of(context).textTheme.headlineSmall,
-                ),
-                Text("${data['users']} akun · ${data['rides']} perjalanan"),
-                const SizedBox(height: 16),
-                FilledButton.icon(
-                  onPressed: widget.onMonitor,
-                  icon: const Icon(Icons.route),
-                  label: const Text('Pantau perjalanan'),
-                ),
-                const SizedBox(height: 24),
-                Text(
                   "Pengajuan menunggu (${data['queue'].length})",
                   style: Theme.of(context).textTheme.titleMedium,
                 ),
@@ -237,6 +226,29 @@ class _VerificationPageState extends State<VerificationPage> {
                       onTap: working ? null : () => load(() => review(row)),
                     ),
                   ),
+                const SizedBox(height: 24),
+                OutlinedButton.icon(
+                  onPressed: widget.onMonitor,
+                  icon: const Icon(Icons.route_outlined),
+                  label: const Text('Pantau perjalanan'),
+                ),
+                ExpansionTile(
+                  tilePadding: EdgeInsets.zero,
+                  title: const Text('Ringkasan kampus'),
+                  children: [
+                    Row(
+                      children: [
+                        _metric('Akun', data['users'], Icons.people_outline),
+                        const SizedBox(width: 8),
+                        _metric(
+                          'Perjalanan',
+                          data['rides'],
+                          Icons.route_outlined,
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
               ] else if (data['mine'] != null) ...[
                 Text(
                   'Dokumen saya',
@@ -253,10 +265,25 @@ class _VerificationPageState extends State<VerificationPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Text(
-                            "$kind · ${mine[kind]?['status'] ?? 'Belum diajukan'}",
-                            style: Theme.of(context).textTheme.titleMedium,
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              Icon(
+                                kind == 'KTM'
+                                    ? Icons.school_outlined
+                                    : Icons.two_wheeler,
+                                color: teal,
+                              ),
+                              Text(
+                                kind,
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                              _badge(mine[kind]?['status'] ?? 'Belum diajukan'),
+                            ],
                           ),
+                          const SizedBox(height: 14),
                           if (mine[kind]?['reason'] != null)
                             Text(mine[kind]['reason']),
                           if (kind == 'SIM C' &&

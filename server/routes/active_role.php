@@ -26,6 +26,9 @@ Route::post('/active-role', function (Request $request) {
             ->where('b.passenger','user:'.$id)->where('r.state','active')->exists();
         abort_if($driving || $booked,409,'Masih ada perjalanan atau pesanan aktif. Periksa menu Aktivitas dahulu.');
         if ($role === 'driver') {
+            abort_if(DB::table('pickup_requests as p')->join('rides as r','r.id','=','p.ride_id')
+                ->where('p.user_id',$id)->where('p.status','pending')->where('r.state','active')
+                ->where('r.depart','>',now('UTC'))->exists(),409,'Tarik pengajuan di menu Jemput dahulu.');
             requireApproval($request,'KTM');
             requireApproval($request,'SIM C');
         }
