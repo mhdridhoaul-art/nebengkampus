@@ -72,16 +72,44 @@ switch_to "$dest"
 if [[ -n "$previous" ]]; then
   url=https://nebengkampus.alwaysdata.net
   healthy=false
-  for attempt in 1 2 3; do
-    if [[ "$(curl -fsS --max-time 10 "$url/nk-release.txt?v=$id")" == "$sha" ]] &&
-       curl -fsS --max-time 10 "$url/api/pickup-points" | php -r 'exit(is_array(json_decode(stream_get_contents(STDIN))) ? 0 : 1);' &&
-       curl -fsS --max-time 10 "$url/" | grep -F "flutter_bootstrap.js?v=$sha" >/dev/null &&
-       curl -fsS --max-time 15 "$url/flutter_bootstrap.js?v=$sha" | grep -F "$asset" >/dev/null &&
-       [[ "$(curl -fsS --max-time 20 "$url/$asset" | sha256sum | cut -d' ' -f1)" == "$expected" ]]; then
+  fetch_release() {
+    curl -fsS --compressed --max-time 20 -H 'Cache-Control: no-cache' "$url/$1"
+  }
+  check_release() {
+    local probe="$id-$attempt"
+    if [[ "$(fetch_release "nk-release.txt?v=$probe")" != "$sha" ]]; then
+      echo "Gagal: domain belum menunjuk commit $sha"
+      return 1
+    fi
+    if ! fetch_release "api/pickup-points?v=$probe" | php -r 'exit(is_array(json_decode(stream_get_contents(STDIN))) ? 0 : 1);'; then
+      echo "Gagal: API pickup-points"
+      return 1
+    fi
+    if ! fetch_release "" | grep -F "flutter_bootstrap.js?v=$sha" >/dev/null; then
+      echo "Gagal: halaman utama belum memuat Flutter versi baru"
+      if fetch_release "index.html?v=$probe" | grep -F "flutter_bootstrap.js?v=$sha" >/dev/null; then
+        echo "index.html langsung sudah benar"
+      fi
+      return 1
+    fi
+    if ! fetch_release "flutter_bootstrap.js?v=$sha" | grep -F "$asset" >/dev/null; then
+      echo "Gagal: bootstrap belum menunjuk $asset"
+      return 1
+    fi
+    if [[ "$(fetch_release "$asset" | sha256sum | cut -d' ' -f1)" != "$expected" ]]; then
+      echo "Gagal: checksum JavaScript berbeda"
+      return 1
+    fi
+  }
+  deadline=$((SECONDS + 150))
+  for attempt in {1..16}; do
+    echo "Pemeriksaan situs $attempt/16"
+    if check_release; then
       healthy=true
       break
     fi
-    sleep 3
+    if (( SECONDS >= deadline || attempt == 16 )); then break; fi
+    sleep 10
   done
   if [[ "$healthy" != true ]]; then
     switch_to "$previous"
