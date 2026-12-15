@@ -52,7 +52,7 @@ if (!$app->environment('production') || config('app.debug') || !config('app.key'
 }
 $ran = Illuminate\Support\Facades\DB::table('migrations')->pluck('migration')->all();
 foreach (glob('database/migrations/*.php') as $path) {
-    if (basename($path) === '2026_12_15_130000_protect_contacts.php') { continue; }
+    if (in_array(basename($path), ['2026_12_15_130000_protect_contacts.php','2026_12_15_200000_create_booking_messages.php'],true)) { continue; }
     if (!in_array(basename($path, '.php'), $ran, true)) {
         fwrite(fopen('php://stderr','w'), "Migrasi tertunda. Tinjau sebelum rilis.\n");
         exit(1);
@@ -60,8 +60,9 @@ foreach (glob('database/migrations/*.php') as $path) {
 }
 Illuminate\Support\Facades\DB::table('pickup_points')->count();
 PHP
-# Only this reviewed migration may run. Other pending migrations still block releases.
+# Only reviewed migrations may run. Other pending migrations still block releases.
 php artisan migrate --force --path=database/migrations/2026_12_15_130000_protect_contacts.php
+php artisan migrate --force --path=database/migrations/2026_12_15_200000_create_booking_messages.php
 asset="main.$sha.dart.js"
 expected=$(sha256sum "public/$asset" | cut -d' ' -f1)
 switch_to() {

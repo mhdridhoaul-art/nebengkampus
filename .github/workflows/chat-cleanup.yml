@@ -1,0 +1,28 @@
+name: Bersihkan chat kedaluwarsa
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  purge:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Hapus pesan dari perjalanan yang ditutup lebih dari 24 jam
+        env:
+          DEPLOY_KEY: ${{ secrets.ALWAYSDATA_SSH_KEY }}
+          HOST_KEYS: ${{ secrets.ALWAYSDATA_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keydir=$(mktemp -d)
+          trap 'rm -rf "$keydir"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" | tr -d '\r' > "$keydir/id"
+          printf '%s\n' "$HOST_KEYS" | tr -d '\r' > "$keydir/hosts"
+          unset DEPLOY_KEY HOST_KEYS
+          ssh -i "$keydir/id" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$keydir/hosts" -o ConnectTimeout=25 \
+            nebengkampus@ssh-nebengkampus.alwaysdata.net \
+            'cd "$HOME/nk-deploy/current" && if test -f app/Console/Commands/PurgeBookingChat.php; then php artisan chat:purge; fi'

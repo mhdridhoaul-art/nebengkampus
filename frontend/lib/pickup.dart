@@ -55,7 +55,6 @@ class _PickupHub extends StatefulWidget {
 }
 
 class _PickupHubState extends State<_PickupHub> {
-  final phone = TextEditingController();
   final stop = TextEditingController();
   final link = TextEditingController();
   Map? data;
@@ -82,7 +81,6 @@ class _PickupHubState extends State<_PickupHub> {
   @override
   void dispose() {
     timer?.cancel();
-    phone.dispose();
     stop.dispose();
     link.dispose();
     super.dispose();
@@ -103,9 +101,6 @@ class _PickupHubState extends State<_PickupHub> {
         return;
       }
       setState(() {
-        if (!result.containsKey('has_phone')) {
-          throw const FormatException('Versi API belum sesuai');
-        }
         data = result;
         error = '';
       });
@@ -150,16 +145,11 @@ class _PickupHubState extends State<_PickupHub> {
         return;
       }
       if (res.statusCode == 204) {
-        if (path == 'phone') {
-          phone.clear();
-        }
         if (path.endsWith('/ask')) {
           sent = true;
         }
         notice(
-          path == 'phone'
-              ? 'Kontak diperbarui.'
-              : path.endsWith('/ask')
+          path.endsWith('/ask')
               ? 'Terkirim. Tunggu persetujuan pengemudi.'
               : path.endsWith('/finish')
               ? 'Perjalanan selesai. Lihat Aktivitas → Riwayat.'
@@ -224,29 +214,6 @@ class _PickupHubState extends State<_PickupHub> {
     }
   }
 
-  Future<void> deletePhone() async {
-    final agree = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Hapus nomor WhatsApp?'),
-        content: const Text('Berbagi nomor akan berhenti di semua pesanan.'),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('Batal'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('Hapus'),
-          ),
-        ],
-      ),
-    );
-    if (mounted && agree == true) {
-      await send('phone', {'phone': ''});
-    }
-  }
-
   Widget entry(Map row, bool driver, bool confirmed) {
     final pending = row['status'] == 'pending';
     final rid = row['ride_id'];
@@ -255,7 +222,7 @@ class _PickupHubState extends State<_PickupHub> {
         .add(const Duration(hours: 7));
     final when =
         "${dt.day}/${dt.month} · ${dt.hour.toString().padLeft(2, '0')}.${dt.minute.toString().padLeft(2, '0')}";
-    final other = row['phone'];
+    final unread = row['unread'] ?? 0;
     final amount = row['fee'].toString().replaceAllMapped(
       RegExp(r'(\d)(?=(\d{3})+$)'),
       (m) => '${m[1]}.',
@@ -370,30 +337,30 @@ class _PickupHubState extends State<_PickupHub> {
                     ? 'Selesaikan setelah tiba di tujuan.'
                     : 'Menunggu pengemudi menyelesaikan perjalanan.',
               ),
-            if (confirmed && data?['has_phone'] == true)
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Bagikan WhatsApp saya'),
-                subtitle: Text("Hanya dengan ${row['name']} untuk pesanan ini"),
-                value: row['sharing'] == true,
-                onChanged: saving
-                    ? null
-                    : (value) => send('$rid/share', {
-                        'booking_id': row['booking_id'],
-                        'share': value,
-                      }),
-              ),
-            if (confirmed && other == null)
-              const Text('Rekan belum membagikan WhatsApp.'),
-            if (confirmed && other != null)
+            if (confirmed)
               FilledButton.icon(
-                icon: const Icon(Icons.chat_outlined),
-                label: const Text('Buka WhatsApp'),
-                onPressed: () {
-                  final text =
-                      "Halo ${row['name']}, saya ${driver ? 'pengemudi' : 'penumpang'} NebengKampus menuju ${row['destination']} ($when). Kita bertemu di ${row['stop']}, ya?";
-                  open(Uri.https('wa.me', '/$other', {'text': text}));
-                },
+                icon: Badge(
+                  isLabelVisible: unread > 0,
+                  label: Text('$unread'),
+                  child: const Icon(Icons.chat_outlined),
+                ),
+                label: Text(driver ? 'Chat penumpang' : 'Chat pengemudi'),
+                onPressed: saving
+                    ? null
+                    : () async {
+                        await Navigator.of(context).push<void>(
+                          MaterialPageRoute(
+                            builder: (_) => _BookingChat(
+                              headers: widget.headers,
+                              booking: row['booking_id'].toString(),
+                              name: row['name'].toString(),
+                            ),
+                          ),
+                        );
+                        if (mounted) {
+                          await load();
+                        }
+                      },
               ),
             if (driver && due)
               FilledButton.icon(
@@ -506,48 +473,6 @@ class _PickupHubState extends State<_PickupHub> {
                         ],
                       ),
                     ),
-                  ExpansionTile(
-                    key: const ValueKey('phone-settings'),
-                    leading: const Icon(Icons.phone_outlined, color: teal),
-                    tilePadding: EdgeInsets.zero,
-                    title: const Text('WhatsApp saya'),
-                    subtitle: Text(
-                      data!['has_phone'] != true
-                          ? 'Opsional · belum disimpan'
-                          : 'Nomor tersimpan',
-                    ),
-                    children: [
-                      const Text(
-                        'Simpan lalu aktifkan berbagi di pesanan yang kamu pilih. Mengganti atau menghapus nomor mencabut semua izin. Rekan bisa menyimpan nomor yang sudah dilihat. Mengirim pesan lewat WhatsApp juga memperlihatkan nomormu.',
-                      ),
-                      TextField(
-                        controller: phone,
-                        keyboardType: TextInputType.phone,
-                        decoration: const InputDecoration(
-                          labelText: 'Nomor Indonesia',
-                          hintText: '08… atau +628…',
-                        ),
-                      ),
-                      OutlinedButton(
-                        onPressed: saving
-                            ? null
-                            : () {
-                                if (phone.text.trim().isEmpty) {
-                                  notice('Isi nomor WhatsApp dahulu.');
-                                  return;
-                                }
-                                send('phone', {'phone': phone.text.trim()});
-                              },
-                        child: const Text('Simpan kontak'),
-                      ),
-                      if (data!['has_phone'] == true)
-                        TextButton.icon(
-                          onPressed: saving ? null : deletePhone,
-                          icon: const Icon(Icons.delete_outline),
-                          label: const Text('Hapus nomor WhatsApp'),
-                        ),
-                    ],
-                  ),
                 ],
               ],
             ],

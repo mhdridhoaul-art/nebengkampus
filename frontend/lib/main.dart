@@ -9,6 +9,7 @@ import 'package:http/http.dart' as http;
 import 'package:file_selector/file_selector.dart' as picker;
 import 'package:url_launcher/url_launcher.dart' as links;
 part 'pickup.dart';
+part 'chat.dart';
 part 'design.dart';
 part 'account.dart';
 part 'trips.dart';
@@ -1147,7 +1148,7 @@ class _RidesState extends State<RidesPage> {
         ),
         actions: [
           IconButton(
-            tooltip: 'Penjemputan dan WhatsApp',
+            tooltip: 'Penjemputan dan chat',
             onPressed: busy ? null : () => coordination(),
             icon: const Icon(Icons.forum_outlined),
           ),
