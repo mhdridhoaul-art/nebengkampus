@@ -22,6 +22,26 @@ int? studentFare(int meters) {
   return ((meters + 999) ~/ 1000) * 1000;
 }
 
+Uri _driverPickupMap(Map row) {
+  final link = (row['link'] as String?)?.trim() ?? '';
+  final uri = Uri.tryParse(link);
+  if (uri != null &&
+      uri.scheme == 'https' &&
+      const {
+        'maps.app.goo.gl',
+        'goo.gl',
+        'google.com',
+        'www.google.com',
+        'maps.google.com',
+      }.contains(uri.host)) {
+    return uri;
+  }
+  return Uri.https('www.google.com', '/maps/search/', {
+    'api': '1',
+    'query': row['stop'].toString().trim(),
+  });
+}
+
 class _PickupHub extends StatefulWidget {
   const _PickupHub({required this.headers, this.rideId});
   final Map<String, String> headers;
@@ -40,13 +60,16 @@ class _PickupHubState extends State<_PickupHub> {
   String error = '';
   Timer? timer;
   int version = 0;
+  int? loading;
 
   @override
   void initState() {
     super.initState();
     load();
-    timer = Timer.periodic(const Duration(seconds: 15), (_) {
-      if (!saving && ModalRoute.of(context)?.isCurrent == true) {
+    timer = Timer.periodic(const Duration(seconds: 5), (_) {
+      if (loading == null &&
+          !saving &&
+          ModalRoute.of(context)?.isCurrent == true) {
         load();
       }
     });
@@ -63,6 +86,7 @@ class _PickupHubState extends State<_PickupHub> {
 
   Future<void> load() async {
     final ticket = ++version;
+    loading = ticket;
     try {
       final res = await http
           .get(accountApi('coordination'), headers: widget.headers)
@@ -88,6 +112,10 @@ class _PickupHubState extends State<_PickupHub> {
           error = 'Gagal memuat data. Segarkan atau masuk kembali.';
         });
       }
+    } finally {
+      if (loading == ticket) {
+        loading = null;
+      }
     }
   }
 
@@ -109,7 +137,7 @@ class _PickupHubState extends State<_PickupHub> {
     try {
       final res = await http
           .post(
-            accountApi('coordination/$path'),
+            accountApi(path.startsWith('trips/') ? path : 'coordination/$path'),
             headers: {...widget.headers, 'Content-Type': 'application/json'},
             body: jsonEncode(body),
           )
@@ -126,6 +154,8 @@ class _PickupHubState extends State<_PickupHub> {
               ? 'Kontak diperbarui.'
               : path.endsWith('/ask')
               ? 'Terkirim. Tunggu persetujuan pengemudi.'
+              : path.endsWith('/finish')
+              ? 'Perjalanan selesai. Lihat Aktivitas → Riwayat.'
               : 'Status diperbarui.',
         );
       } else {
@@ -162,6 +192,31 @@ class _PickupHubState extends State<_PickupHub> {
     notice('Tautan tidak dapat dibuka. Periksa browser atau aplikasi.');
   }
 
+  Future<void> finishRide(Map row) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Selesaikan perjalanan?'),
+        content: Text(
+          "Pastikan sudah tiba di ${row['destination']}. Perjalanan akan masuk ke riwayat kedua pihak.",
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Kembali'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Selesaikan'),
+          ),
+        ],
+      ),
+    );
+    if (mounted && confirmed == true) {
+      await send("trips/${row['ride_id']}/finish", {});
+    }
+  }
+
   Widget entry(Map row, bool driver, bool confirmed) {
     final pending = row['status'] == 'pending';
     final rid = row['ride_id'];
@@ -175,8 +230,13 @@ class _PickupHubState extends State<_PickupHub> {
       RegExp(r'(\d)(?=(\d{3})+$)'),
       (m) => '${m[1]}.',
     );
+    final due =
+        confirmed &&
+        (row['due'] as bool? ??
+            !DateTime.parse("${row['depart']}Z")
+                .isAfter(DateTime.now().toUtc()));
     final status = confirmed
-        ? 'Dikonfirmasi'
+        ? (due ? 'Menunggu penyelesaian' : 'Dikonfirmasi')
         : pending
         ? (driver ? 'Perlu persetujuan' : 'Menunggu persetujuan')
         : 'Pengajuan tidak diterima';
@@ -257,9 +317,9 @@ class _PickupHubState extends State<_PickupHub> {
             const SizedBox(height: 6),
             Text("Jemput di ${row['stop']}"),
             const SizedBox(height: 8),
-            if (row['link'] != null)
+            if (driver && (confirmed || pending))
               TextButton.icon(
-                onPressed: () => open(Uri.parse(row['link'])),
+                onPressed: () => open(_driverPickupMap(row)),
                 icon: const Icon(Icons.place_outlined),
                 label: const Text('Buka Google Maps'),
               ),
@@ -274,6 +334,12 @@ class _PickupHubState extends State<_PickupHub> {
                     action('withdraw', 'Tarik pengajuan'),
                 ],
               ),
+            if (due)
+              Text(
+                driver
+                    ? 'Selesaikan setelah tiba di tujuan.'
+                    : 'Menunggu pengemudi menyelesaikan perjalanan.',
+              ),
             if (confirmed && other == null)
               const Text('Kontak WhatsApp belum dibagikan.'),
             if (confirmed && other != null)
@@ -285,6 +351,12 @@ class _PickupHubState extends State<_PickupHub> {
                       "Halo ${row['name']}, saya ${driver ? 'pengemudi' : 'penumpang'} NebengKampus menuju ${row['destination']} ($when). Kita bertemu di ${row['stop']}, ya?";
                   open(Uri.https('wa.me', '/$other', {'text': text}));
                 },
+              ),
+            if (driver && due)
+              FilledButton.icon(
+                onPressed: saving ? null : () => finishRide(row),
+                icon: const Icon(Icons.check_circle_outline),
+                label: const Text('Selesaikan perjalanan'),
               ),
           ],
         ),

@@ -273,6 +273,26 @@ class _TripsPageState extends State<TripsPage> {
             Text(widget.date(DateTime.parse(row['depart']))),
             if (admin || !own) Text("Pengemudi · ${row['driver']}"),
             if (active && row['detail'] != '') Text(row['detail']),
+            if (active && !admin && own && row['stop'] != null)
+              TextButton.icon(
+                icon: const Icon(Icons.place_outlined),
+                label: const Text('Buka Google Maps'),
+                onPressed: () async {
+                  try {
+                    if (await links.launchUrl(
+                      _driverPickupMap(row),
+                      mode: links.LaunchMode.externalApplication,
+                    )) {
+                      return;
+                    }
+                  } catch (_) {
+                    // Show the same message when the device has no map handler.
+                  }
+                  if (mounted) {
+                    setState(() => error = 'Google Maps gagal dibuka.');
+                  }
+                },
+              ),
             ExpansionTile(
               tilePadding: EdgeInsets.zero,
               shape: const Border(),

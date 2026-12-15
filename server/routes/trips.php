@@ -73,6 +73,13 @@ function tripActivity(Request $request): array
     $names = DB::table('users')->whereIn('id',$bookings->concat($cancelled)->map(
         fn ($b) => (int) substr($b->passenger,5)
     ))->pluck('name','id');
+    $links = collect();
+    if (!$admin && $role === 'driver') {
+        $links = DB::table('pickup_requests')
+            ->where('status', 'accepted')
+            ->whereIn('ride_id', $rows->where('driver_id', $uid)->where('state', 'active')->pluck('id'))
+            ->get()->keyBy('ride_id');
+    }
     $byRide = $bookings->groupBy('ride_id');
     $past = $cancelled->groupBy('ride_id');
     $result = [];
@@ -88,6 +95,14 @@ function tripActivity(Request $request): array
             'driver'=>$r->driver ?? 'Demo',
         ];
         if ($admin || ($own && $role !== 'passenger') || ($my && $role !== 'driver')) {
+            if (!$admin && $own && $role === 'driver' && $r->state === 'active' && $list->isNotEmpty()) {
+                $booking = $list->first();
+                $pickup = $links->get($r->id);
+                $base['stop'] = $booking->stop;
+                if ($pickup && $booking->passenger === 'user:'.$pickup->user_id) {
+                    $base['link'] = $pickup->link;
+                }
+            }
             $status = match ($r->state) {
                 'completed'=>'Selesai', 'cancelled'=>'Dibatalkan pengemudi',
                 default=>!$future ? 'Menunggu penyelesaian' :

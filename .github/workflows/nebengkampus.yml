@@ -1,0 +1,111 @@
+name: NebengKampus
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'frontend/**'
+      - 'server/**'
+      - '.github/workflows/nebengkampus.yml'
+      - '.github/deploy/**'
+      - '!**/*.md'
+      - '!**/*.pdf'
+      - '!**/*.docx'
+permissions:
+  contents: read
+concurrency:
+  group: nebengkampus-production
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.5'
+          extensions: mbstring, pdo_sqlite, pdo_mysql, intl, bcmath, zip
+          coverage: none
+          tools: composer:v2
+      - name: Uji Laravel pada runner
+        working-directory: server
+        run: |
+          set -euo pipefail
+          test ! -e .env
+          cp .env.example .env
+          composer install --prefer-dist --no-interaction --no-progress
+          php artisan key:generate
+          find app routes database/migrations -name '*.php' -exec php -l {} +
+          php artisan route:list --path=api
+          php artisan test
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+      - name: Uji dan bangun Flutter Web
+        working-directory: frontend
+        run: |
+          set -euo pipefail
+          flutter pub get
+          flutter analyze
+          flutter test
+          flutter build web --release --dart-define=API_BASE=https://nebengkampus.alwaysdata.net/api
+      - name: Kemas rilis tanpa data pengguna
+        run: |
+          set -euo pipefail
+          mkdir release
+          git archive HEAD:server app bootstrap config database/migrations database/seeders public resources routes artisan composer.json composer.lock | tar -x -C release
+          cp -a frontend/build/web/. release/public/
+          cd release
+          mkdir -p bootstrap/cache storage/framework/{cache/data,sessions,views} storage/logs
+          composer install --no-dev --prefer-dist --no-interaction --no-progress --optimize-autoloader --no-scripts
+          test -s public/index.php
+          test -s public/index.html
+          test -s public/main.dart.js
+          test ! -e public/.env
+          printf '%s\n' "$GITHUB_SHA" > public/nk-release.txt
+          tar -czf ../release.tgz .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: release.tgz
+          retention-days: 1
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+      - name: Pasang rilis melalui SSH
+        env:
+          DEPLOY_KEY: ${{ secrets.ALWAYSDATA_SSH_KEY }}
+          HOST_KEYS: ${{ secrets.ALWAYSDATA_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${DEPLOY_KEY:?Isi ALWAYSDATA_SSH_KEY}" "${HOST_KEYS:?Isi ALWAYSDATA_KNOWN_HOSTS}"
+          keydir=$(mktemp -d)
+          trap 'rm -rf "$keydir"' EXIT
+          printf '%s\n' "$DEPLOY_KEY" | tr -d '\r' > "$keydir/id"
+          printf '%s\n' "$HOST_KEYS" | tr -d '\r' > "$keydir/hosts"
+          unset DEPLOY_KEY HOST_KEYS
+          opts=(-i "$keydir/id" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$keydir/hosts" -o ConnectTimeout=25)
+          target=nebengkampus@ssh-nebengkampus.alwaysdata.net
+          id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          latest=$(curl -fsS -H "Authorization: Bearer ${{ github.token }}" "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/commits/main" | jq -r .sha)
+          if [[ "$latest" != "$GITHUB_SHA" ]]; then
+            echo 'main telah berubah. Jalankan ulang dari main terbaru.' >&2
+            exit 1
+          fi
+          scp "${opts[@]}" release.tgz "$target:nk-$id.tgz"
+          ssh "${opts[@]}" "$target" "bash -s -- $id $GITHUB_SHA" < .github/deploy/release.sh

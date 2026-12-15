@@ -76,6 +76,14 @@ Route::middleware('auth:sanctum')->group(function () {
             ->where('r.state','active')->where($driver ? 'r.driver_id' : 'u.id',$id)
             ->select('r.id as ride_id','r.origin','r.destination','r.depart','r.fee','b.stop','p.link','c.phone',
                 $driver ? 'u.name' : 'd.name')->orderBy('r.depart')->get();
+        foreach ($rides as $ride) {
+            $ride->due = $ride->depart <= $now;
+        }
+        if (!$driver) {
+            foreach ($requests->concat($rides) as $item) {
+                unset($item->link);
+            }
+        }
         return response()->json(['driver'=>$driver,'requests'=>$requests,'rides'=>$rides,
             'phone'=>DB::table('ride_contacts')->where('user_id',$id)->value('phone')])
             ->header('Cache-Control','private, no-store');
