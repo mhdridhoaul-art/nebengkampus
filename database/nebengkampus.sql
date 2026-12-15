@@ -1,4 +1,5 @@
 -- NebengKampus | MySQL 8 / MariaDB 11 | Import hanya ke database kosong.
+-- 20 tabel, 16 migrasi, 3 lokasi awal. Pilih database tujuan sebelum impor.
 SET NAMES utf8mb4;
 
 CREATE TABLE `migrations` (
@@ -179,6 +180,7 @@ CREATE TABLE `hidden_trip_history` (
 CREATE TABLE `ride_contacts` (
   `user_id` BIGINT UNSIGNED NOT NULL PRIMARY KEY,
   `phone` VARCHAR(16) NOT NULL,
+  `encrypted_phone` TEXT NULL,
   CONSTRAINT ride_contacts_user_id_foreign FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -192,6 +194,30 @@ CREATE TABLE `pickup_requests` (
   CONSTRAINT pickup_requests_ride_id_foreign FOREIGN KEY (ride_id) REFERENCES rides(id) ON DELETE CASCADE,
   CONSTRAINT pickup_requests_user_id_foreign FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   UNIQUE KEY pickup_requests_ride_id_user_id_unique (`ride_id`,`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Struktur kontak lama dipertahankan agar sesuai dengan migrasi Laravel.
+CREATE TABLE `contact_grants` (
+  booking_id BIGINT UNSIGNED NOT NULL,
+  user_id BIGINT UNSIGNED NOT NULL,
+  PRIMARY KEY (booking_id,user_id),
+  CONSTRAINT contact_grants_booking_id_foreign FOREIGN KEY (booking_id) REFERENCES bookings(id) ON DELETE CASCADE,
+  CONSTRAINT contact_grants_user_id_foreign FOREIGN KEY (user_id) REFERENCES ride_contacts(user_id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Satu percakapan per pesanan. Aplikasi mengenkripsi pesan sebelum menyimpannya.
+CREATE TABLE `booking_messages` (
+  id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+  booking_id BIGINT UNSIGNED NOT NULL,
+  sender_id BIGINT UNSIGNED NOT NULL,
+  nonce CHAR(36) NOT NULL,
+  ciphertext TEXT NOT NULL,
+  sent_at DATETIME NOT NULL,
+  seen TINYINT(1) NOT NULL DEFAULT 0,
+  UNIQUE KEY booking_messages_booking_id_sender_id_nonce_unique (booking_id,sender_id,nonce),
+  INDEX booking_messages_booking_id_id_index (booking_id,id),
+  CONSTRAINT booking_messages_booking_id_foreign FOREIGN KEY (booking_id) REFERENCES bookings(id) ON DELETE CASCADE,
+  CONSTRAINT booking_messages_sender_id_foreign FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 INSERT INTO pickup_points (name,latitude,longitude,created_at,updated_at) VALUES
@@ -213,4 +239,6 @@ INSERT INTO migrations (migration,batch) VALUES
 ('2026_12_12_120000_add_trip_history',1),
 ('2026_12_12_150000_add_active_role',1),
 ('2026_12_13_150000_manage_trip_history',1),
-('2026_12_13_160000_add_pickup_requests',1);
+('2026_12_13_160000_add_pickup_requests',1),
+('2026_12_15_130000_protect_contacts',2),
+('2026_12_15_200000_create_booking_messages',3);
