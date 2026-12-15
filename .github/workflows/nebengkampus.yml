@@ -46,6 +46,7 @@ jobs:
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
+          flutter-version: '3.47.4'
       - name: Uji dan bangun Flutter Web
         working-directory: frontend
         run: |
