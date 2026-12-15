@@ -16,6 +16,8 @@ Route::middleware('auth:sanctum')->group(function () {
             if ($action === 'finish') {
                 abort_if(Carbon::parse($ride->depart, 'UTC')->isFuture(), 409);
             }
+            DB::table('contact_grants')->whereIn('booking_id',
+                DB::table('bookings')->where('ride_id',$id)->select('id'))->delete();
             DB::table('pickup_requests')->where('ride_id', $id)->delete();
             DB::table('rides')->where('id', $id)->update([
                 'closed_at'=>now('UTC')->format('Y-m-d H:i:s.u'),
@@ -112,15 +114,15 @@ function tripActivity(Request $request): array
                 'entry'=>'ride-'.$r->id, 'event'=>$r->closed_at,
                 'status'=>$status, 'active'=>$r->state === 'active', 'future'=>$future,
                 'detail'=>($own || $admin) ? $list->map(fn ($b) =>
-                    ($names[(int) substr($b->passenger,5)] ?? 'Demo').' · '.$b->stop
-                )->implode("\n") : 'Jemput di '.$my->stop,
+                    ($names[(int) substr($b->passenger,5)] ?? 'Demo').($r->state === 'active' ? ' · '.$b->stop : '')
+                )->implode("\n") : ($r->state === 'active' ? 'Jemput di '.$my->stop : ''),
             ];
         }
         if ($role === 'driver') { continue; }
         foreach ($past->get($r->id,[]) as $old) {
             $result[] = $base + ['entry'=>'cancel-'.$old->id,'event'=>$old->cancelled_at,'status'=>$admin ? 'Dibatalkan penumpang' : 'Pesanan kamu batalkan',
                 'cancelled_at'=>Carbon::parse($old->cancelled_at,'UTC')->toIso8601String(),'active'=>false,
-                'detail'=>($admin ? ($names[(int) substr($old->passenger,5)] ?? 'Demo').' · ' : 'Titik jemput · ').$old->stop];
+                'detail'=>$admin ? ($names[(int) substr($old->passenger,5)] ?? 'Demo') : ''];
         }
     }
     $visible = array_values(array_filter($result, fn ($item) =>
@@ -133,6 +135,9 @@ function tripActivity(Request $request): array
             ?: strnatcmp($b['entry'], $a['entry']);
     });
     foreach ($visible as &$item) {
+        if (!$item['active']) {
+            unset($item['stop'],$item['link']);
+        }
         if ($item['event'] !== null) {
             $item['event'] = Carbon::parse($item['event'],'UTC')->toIso8601String();
         }

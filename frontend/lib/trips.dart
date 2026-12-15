@@ -280,7 +280,7 @@ class _TripsPageState extends State<TripsPage> {
                 onPressed: () async {
                   try {
                     if (await links.launchUrl(
-                      _driverPickupMap(row),
+                      driverPickupMap(row),
                       mode: links.LaunchMode.externalApplication,
                     )) {
                       return;

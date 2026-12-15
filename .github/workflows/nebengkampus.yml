@@ -42,7 +42,7 @@ jobs:
           php artisan key:generate
           find app routes database/migrations -name '*.php' -exec php -l {} +
           php artisan route:list --path=api
-          php artisan test
+          DB_CONNECTION=sqlite DB_DATABASE=:memory: php artisan test
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -54,13 +54,21 @@ jobs:
           flutter pub get
           flutter analyze
           flutter test
-          flutter build web --release --dart-define=API_BASE=https://nebengkampus.alwaysdata.net/api
+          flutter build web --release --dart-define=NK_VERSION=${GITHUB_SHA:0:7} --dart-define=API_BASE=https://nebengkampus.alwaysdata.net/api
       - name: Kemas rilis tanpa data pengguna
         run: |
           set -euo pipefail
           mkdir release
           git archive HEAD:server app bootstrap config database/migrations database/seeders public resources routes artisan composer.json composer.lock | tar -x -C release
           cp -a frontend/build/web/. release/public/
+          cd release/public
+          # Version the browser's bootstrap and entry point together.
+          grep -q 'main.dart.js' flutter_bootstrap.js
+          grep -q 'flutter_bootstrap.js' index.html
+          cp main.dart.js "main.${GITHUB_SHA}.dart.js"
+          sed -i "s/main[.]dart[.]js/main.${GITHUB_SHA}.dart.js/g" flutter_bootstrap.js
+          sed -i "s/flutter_bootstrap[.]js/flutter_bootstrap.js?v=${GITHUB_SHA}/g" index.html
+          cd ../..
           cd release
           mkdir -p bootstrap/cache storage/framework/{cache/data,sessions,views} storage/logs
           composer install --no-dev --prefer-dist --no-interaction --no-progress --optimize-autoloader --no-scripts

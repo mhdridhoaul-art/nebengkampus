@@ -52,6 +52,7 @@ if (!$app->environment('production') || config('app.debug') || !config('app.key'
 }
 $ran = Illuminate\Support\Facades\DB::table('migrations')->pluck('migration')->all();
 foreach (glob('database/migrations/*.php') as $path) {
+    if (basename($path) === '2026_12_15_130000_protect_contacts.php') { continue; }
     if (!in_array(basename($path, '.php'), $ran, true)) {
         fwrite(fopen('php://stderr','w'), "Migrasi tertunda. Tinjau sebelum rilis.\n");
         exit(1);
@@ -59,6 +60,10 @@ foreach (glob('database/migrations/*.php') as $path) {
 }
 Illuminate\Support\Facades\DB::table('pickup_points')->count();
 PHP
+# Only this reviewed migration may run. Other pending migrations still block releases.
+php artisan migrate --force --path=database/migrations/2026_12_15_130000_protect_contacts.php
+asset="main.$sha.dart.js"
+expected=$(sha256sum "public/$asset" | cut -d' ' -f1)
 switch_to() {
   ln -s "$1" "$root/.next-$id"
   mv -Tf "$root/.next-$id" "$root/current"
@@ -70,7 +75,9 @@ if [[ -n "$previous" ]]; then
   for attempt in 1 2 3; do
     if [[ "$(curl -fsS --max-time 10 "$url/nk-release.txt?v=$id")" == "$sha" ]] &&
        curl -fsS --max-time 10 "$url/api/pickup-points" | php -r 'exit(is_array(json_decode(stream_get_contents(STDIN))) ? 0 : 1);' &&
-       curl -fsS --max-time 10 "$url/" | grep -q 'flutter_bootstrap'; then
+       curl -fsS --max-time 10 "$url/" | grep -F "flutter_bootstrap.js?v=$sha" >/dev/null &&
+       curl -fsS --max-time 15 "$url/flutter_bootstrap.js?v=$sha" | grep -F "$asset" >/dev/null &&
+       [[ "$(curl -fsS --max-time 20 "$url/$asset" | sha256sum | cut -d' ' -f1)" == "$expected" ]]; then
       healthy=true
       break
     fi

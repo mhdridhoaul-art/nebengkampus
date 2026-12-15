@@ -1,4 +1,5 @@
 <?php
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
@@ -40,18 +41,50 @@ function rejectRemaining(int $ride): void {
 
 Route::middleware('auth:sanctum')->group(function () {
     Route::post('/coordination/phone', function(Request $r) {
-        abort_if($r->user()->is_admin,403);
-        $raw = $r->validate(['phone'=>'nullable|string|max:24'])['phone'] ?? '';
-        $key = ['user_id'=>$r->user()->id];
-        if ($raw === '') {
-            DB::table('ride_contacts')->where($key)->delete();
-        } else {
+        $raw = $r->validate(['phone'=>'present|nullable|string|max:24'])['phone'] ?? '';
+        $uid = $r->user()->id;
+        DB::transaction(function () use ($uid,$raw) {
+            lockStudentRole($uid);
+            $key = ['user_id'=>$uid];
+            DB::table('contact_grants')->where($key)->delete();
+            if ($raw === '') {
+                DB::table('ride_contacts')->where($key)->delete();
+                return;
+            }
             $phone = preg_replace('/^(?:0|[+]62)/','62',str_replace([' ','-'],'',$raw));
             abort_unless(preg_match('/^628[0-9]{8,11}$/D',$phone),422,'Periksa nomor WhatsApp Indonesia.');
-            DB::table('ride_contacts')->updateOrInsert($key,['phone'=>$phone]);
-        }
+            DB::table('ride_contacts')->updateOrInsert($key,[
+                'phone'=>'','encrypted_phone'=>Crypt::encryptString($phone),
+            ]);
+        },3);
         return response()->noContent();
     });
+
+    Route::post('/coordination/{ride}/share', function(Request $r,int $ride) {
+        $data = $r->validate(['booking_id'=>'required|integer','share'=>'required|boolean']);
+        $uid = $r->user()->id;
+        DB::transaction(function () use ($uid,$ride,$data) {
+            $user = lockStudentRole($uid);
+            $trip = DB::table('rides')->where('id',$ride)->lockForUpdate()->first();
+            abort_unless($trip && $trip->state === 'active',409);
+            $booking = DB::table('bookings')->where('ride_id',$ride)
+                ->where('id',$data['booking_id'])->lockForUpdate()->first();
+            abort_unless($booking,409,'Pesanan berubah. Segarkan halaman.');
+            abort_unless(($user->active_role === 'driver' && (int)$trip->driver_id === (int)$uid)
+                || ($user->active_role === 'passenger' && $booking->passenger === 'user:'.$uid),403);
+            $key = ['user_id'=>$uid,'booking_id'=>$booking->id];
+            if ($data['share']) {
+                abort_unless(DB::table('ride_contacts')->where('user_id',$uid)
+                    ->whereNotNull('encrypted_phone')->exists(),409,'Simpan nomor dahulu.');
+                if (!DB::table('contact_grants')->where($key)->exists()) {
+                    DB::table('contact_grants')->insert($key);
+                }
+            } else {
+                DB::table('contact_grants')->where($key)->delete();
+            }
+        },3);
+        return response()->noContent();
+    })->whereNumber('ride');
 
     Route::get('/coordination', function(Request $r) {
         $user = $r->user();
@@ -67,16 +100,28 @@ Route::middleware('auth:sanctum')->group(function () {
             ->select('p.*','r.origin','r.destination','r.depart','r.fee','u.name')
             ->orderByDesc('p.id')->get();
         $rides = DB::table('bookings as b')->join('rides as r','r.id','=','b.ride_id')
-            ->join('users as u',DB::raw("CONCAT('user:', u.id)"),'=','b.passenger')
+            ->join('users as u',DB::raw(DB::connection()->getDriverName() === 'sqlite'
+                ? "'user:' || u.id" : "CONCAT('user:', u.id)"),'=','b.passenger')
             ->join('users as d','d.id','=','r.driver_id')
-            ->leftJoin('ride_contacts as c','c.user_id','=',$driver ? 'u.id' : 'd.id')
+            ->leftJoin('contact_grants as g',function($j) use ($driver) {
+                $j->on('g.booking_id','=','b.id')->on('g.user_id','=',$driver ? 'u.id' : 'd.id');
+            })
+            ->leftJoin('ride_contacts as c','c.user_id','=','g.user_id')
+            ->leftJoin('contact_grants as mine',function($j) use ($id) {
+                $j->on('mine.booking_id','=','b.id')->where('mine.user_id',$id);
+            })
             ->leftJoin('pickup_requests as p',function($j){
                 $j->on('p.ride_id','=','r.id')->on('p.user_id','=','u.id')->where('p.status','accepted');
             })
             ->where('r.state','active')->where($driver ? 'r.driver_id' : 'u.id',$id)
-            ->select('r.id as ride_id','r.origin','r.destination','r.depart','r.fee','b.stop','p.link','c.phone',
+            ->select('r.id as ride_id','r.origin','r.destination','r.depart','r.fee','b.stop','p.link','b.id as booking_id',
+                'mine.user_id as sharing','c.encrypted_phone',
                 $driver ? 'u.name' : 'd.name')->orderBy('r.depart')->get();
         foreach ($rides as $ride) {
+            $ride->sharing = $ride->sharing !== null;
+            $cipher = $ride->encrypted_phone;
+            unset($ride->encrypted_phone);
+            $ride->phone = $cipher === null ? null : Crypt::decryptString($cipher);
             $ride->due = $ride->depart <= $now;
         }
         if (!$driver) {
@@ -85,7 +130,7 @@ Route::middleware('auth:sanctum')->group(function () {
             }
         }
         return response()->json(['driver'=>$driver,'requests'=>$requests,'rides'=>$rides,
-            'phone'=>DB::table('ride_contacts')->where('user_id',$id)->value('phone')])
+            'has_phone'=>DB::table('ride_contacts')->where('user_id',$id)->whereNotNull('encrypted_phone')->exists()])
             ->header('Cache-Control','private, no-store');
     });
 
