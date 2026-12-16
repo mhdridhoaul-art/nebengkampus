@@ -39,8 +39,10 @@ class _BookingChatState extends State<_BookingChat> {
     super.initState();
     syncChat();
     timer = Timer.periodic(const Duration(seconds: 4), (_) {
+      // On some platforms (notably web) the lifecycle state can be null.
+      final state = WidgetsBinding.instance.lifecycleState;
       if (ModalRoute.of(context)?.isCurrent == true &&
-          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+          (state == null || state == AppLifecycleState.resumed)) {
         syncChat();
       }
     });

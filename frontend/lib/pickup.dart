@@ -107,8 +107,10 @@ class _PickupHubState extends State<_PickupHub> {
     } catch (_) {
       if (mounted && ticket == version) {
         setState(() {
-          data = null;
-          error = 'Gagal memuat data. Segarkan atau masuk kembali.';
+          // Keep the last good list on a transient failure instead of blanking it.
+          error = data == null
+              ? 'Gagal memuat data. Segarkan atau masuk kembali.'
+              : 'Koneksi terputus. Menampilkan data terakhir…';
         });
       }
     } finally {
@@ -336,6 +338,13 @@ class _PickupHubState extends State<_PickupHub> {
                 driver
                     ? 'Selesaikan setelah tiba di tujuan.'
                     : 'Menunggu pengemudi menyelesaikan perjalanan.',
+              )
+            else if (confirmed)
+              Text(
+                driver
+                    ? 'Tombol selesai muncul setelah $when WIB.'
+                    : 'Perjalanan berangkat $when WIB.',
+                style: const TextStyle(fontSize: 13, color: Colors.black54),
               ),
             if (confirmed)
               FilledButton.icon(

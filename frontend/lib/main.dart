@@ -544,12 +544,24 @@ class _RidesState extends State<RidesPage> {
       if (response.statusCode < 300 && cancel) {
         _updates.watched.remove(int.tryParse(path.split('/')[1]));
       }
+      var failure = 'Permintaan gagal. Periksa isian atau ketersediaan kursi.';
+      if (response.statusCode == 409) {
+        // Server conflicts carry a specific Indonesian reason, e.g. "Kursi penuh."
+        try {
+          final reason = jsonDecode(response.body)['message'];
+          if (reason is String && reason.isNotEmpty) {
+            failure = reason;
+          }
+        } catch (_) {
+          // Keep the generic message when the body is not JSON.
+        }
+      }
       setState(() {
         message = response.statusCode < 300
             ? success
             : response.statusCode == 403
             ? 'Buka ikon perisai untuk verifikasi KTM (penumpang) atau KTM dan SIM C (pengemudi).'
-            : 'Permintaan gagal. Periksa isian atau ketersediaan kursi.';
+            : failure;
       });
       await refresh();
     } catch (_) {
@@ -1040,12 +1052,35 @@ class _RidesState extends State<RidesPage> {
                   child: TextButton(
                     onPressed: busy
                         ? null
-                        : () => submit(
-                            'rides/$id/book',
-                            {},
-                            'Pesanan dibatalkan.',
-                            cancel: true,
-                          ),
+                        : () async {
+                            final ok = await showDialog<bool>(
+                              context: context,
+                              builder: (ctx) => AlertDialog(
+                                title: const Text('Batalkan pesanan?'),
+                                content: const Text(
+                                  'Kursi dilepas dan percakapan pesanan ini ikut terhapus. Tindakan ini tidak bisa diurungkan.',
+                                ),
+                                actions: [
+                                  TextButton(
+                                    onPressed: () => Navigator.pop(ctx, false),
+                                    child: const Text('Kembali'),
+                                  ),
+                                  FilledButton(
+                                    onPressed: () => Navigator.pop(ctx, true),
+                                    child: const Text('Batalkan pesanan'),
+                                  ),
+                                ],
+                              ),
+                            );
+                            if (ok == true && mounted) {
+                              await submit(
+                                'rides/$id/book',
+                                {},
+                                'Pesanan dibatalkan.',
+                                cancel: true,
+                              );
+                            }
+                          },
                     child: const Text('Batalkan pesanan'),
                   ),
                 ),
